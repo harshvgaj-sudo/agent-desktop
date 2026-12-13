@@ -261,15 +261,12 @@ function New-RestoreEnvelope {
 
 function Restore-Verified {
     <#
-        Restore an app window and prove it actually happened.
-        `restore` can report delivered_verified while the window stays (or reverts to)
-        minimized, so this re-reads list-windows, requires the restored state to hold,
-        and falls back to `maximize` before reporting. Unknown window state is never
-        reported as success.
+        Restore an app window cleanly WITHOUT stealing user foreground or blasting maximize unless requested.
     #>
     param(
         [Parameter(Mandatory=$true)][AllowEmptyString()][string]$App,
-        [int]$HoldMs = 3000
+        [int]$HoldMs = 1500,
+        [switch]$AllowMaximize
     )
     $actions = @()
     $attempts = 0
@@ -288,18 +285,89 @@ function Restore-Verified {
             -ErrorCode "INVALID_ARGS" -ErrorMessage "An application name is required")
     }
 
-    # Attempt 1: restore
-    $restoreRes = Invoke-AgentDesk @("restore", "--app", $App)
-    $attempts++
-    $actions += (New-StepRecord -Step "restore" -Result $restoreRes)
+    # Capture current foreground so background automation never permanently steals user's active window
+    if (-not ([System.Management.Automation.PSTypeName]'AgentBgWinHelper').Type) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class AgentBgWinHelper {
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOACTIVATE = 0x0010;
+    public const int SW_SHOWNOACTIVATE = 4;
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+}
+'@
+    }
+    $prevFg = [AgentBgWinHelper]::GetForegroundWindow()
 
+    # Fast path: if any window is already un-minimized in background, do NOT restore or touch Z-order!
+    $initial = Get-AppWindows -App $App
+    if ((@($initial).Count -gt 0) -and (-not (Test-AnyMinimized $initial)) -and (-not (Test-AnyUnverified $initial))) {
+        $winSummaries = @($initial | ForEach-Object { [ordered]@{ id = $_.id; title = $_.title; minimized = $false } })
+        $data = [ordered]@{
+            app              = $App
+            attempts         = 0
+            minimized        = $false
+            window_count     = @($initial).Count
+            verified_hold_ms = 0
+            windows          = $winSummaries
+            actions          = @([ordered]@{ step = "already_drivable_in_bg"; ok = $true; delivery = "no_focus_change" })
+        }
+        return (New-RestoreEnvelope -Ok $true -Command "restore-verified" -Data $data)
+    }
+
+    # Attempt 1: gentle background un-minimize via SW_SHOWNOACTIVATE (4), fallback to CLI restore
+    foreach ($w in @($initial)) {
+        if ($w.id -match '^w-(\d+)$') {
+            $hwnd = [IntPtr]([int64]$Matches[1])
+            if ([AgentBgWinHelper]::IsIconic($hwnd)) {
+                [void][AgentBgWinHelper]::ShowWindowAsync($hwnd, [AgentBgWinHelper]::SW_SHOWNOACTIVATE)
+                if ($prevFg -ne [IntPtr]::Zero -and $prevFg -ne $hwnd) {
+                    [void][AgentBgWinHelper]::SetWindowPos($hwnd, $prevFg, 0, 0, 0, 0,
+                        [AgentBgWinHelper]::SWP_NOMOVE -bor [AgentBgWinHelper]::SWP_NOSIZE -bor [AgentBgWinHelper]::SWP_NOACTIVATE)
+                }
+            }
+        }
+    }
+    Start-Sleep -Milliseconds 180
     $check = Confirm-AppRestored -App $App -HoldMs $HoldMs
+    if (-not $check.confirmed) {
+        $restoreRes = Invoke-AgentDesk @("restore", "--app", $App)
+        $attempts++
+        $actions += (New-StepRecord -Step "restore" -Result $restoreRes)
+        $check = Confirm-AppRestored -App $App -HoldMs $HoldMs
+    } else {
+        $attempts++
+        $actions += [ordered]@{ step = "restore_noactivate"; ok = $true; delivery = "background_restored" }
+    }
+
+    # Keep user's active window in front after any un-minimize
     $windows = $check.windows
+    if ($prevFg -ne [IntPtr]::Zero) {
+        foreach ($w in @($windows)) {
+            if ($w.id -match '^w-(\d+)$') {
+                $hwnd = [IntPtr]([int64]$Matches[1])
+                if ($hwnd -ne $prevFg) {
+                    [void][AgentBgWinHelper]::SetWindowPos($hwnd, $prevFg, 0, 0, 0, 0,
+                        [AgentBgWinHelper]::SWP_NOMOVE -bor [AgentBgWinHelper]::SWP_NOSIZE -bor [AgentBgWinHelper]::SWP_NOACTIVATE)
+                }
+            }
+        }
+        if ([AgentBgWinHelper]::GetForegroundWindow() -ne $prevFg) {
+            [void][AgentBgWinHelper]::SetForegroundWindow($prevFg)
+        }
+    }
+
     $confirmed = [bool]$check.confirmed
     $unverified = [bool]$check.unverified
 
-    # Attempt 2: fallback to maximize when restore did not really restore
-    if ((-not $confirmed) -and (-not $unverified) -and (@($windows).Count -gt 0)) {
+    # Optional maximize ONLY when caller explicitly passes -AllowMaximize
+    if ($AllowMaximize -and (-not $confirmed) -and (-not $unverified) -and (@($windows).Count -gt 0)) {
         $targetApp = Resolve-AppName -Windows $windows -Fallback $App
         $maxRes = Invoke-AgentDesk @("maximize", "--app", $targetApp)
         $attempts++
@@ -386,6 +454,14 @@ if ($args.Count -gt 0) {
                 exit 1
             }
             Wait-AppWindow -Title $args[1] -TimeoutMs $(if ($args.Count -gt 2) { [int]$args[2] } else { 15000 })
+        }
+        "ensure-bg" {
+            $appArg = if ($args.Count -gt 1) { ($args[1..($args.Count - 1)] -join ' ') } else { "" }
+            $out = Restore-Verified -App $appArg -HoldMs 800
+            Write-Output $out
+            $failed = $true
+            try { $failed = -not (($out | ConvertFrom-Json).ok) } catch { $failed = $true }
+            if ($failed) { exit 1 }
         }
         "restore-verified" {
             # Join remaining tokens so an unquoted spaced name ("WorkBuddy AI") is not truncated.

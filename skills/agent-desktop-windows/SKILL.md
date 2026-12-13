@@ -117,10 +117,16 @@ Direct script invocation with subcommands is also supported:
   splatting operator and deletes the argument before the binary sees it, so
   `set-value @s8f3k2p9:e1 hi` fails `INVALID_ARGS`. Write
   `set-value '@s8f3k2p9:e1' hi`. cmd.exe and bash need no quoting.
-- **A window behind another window is drivable. A minimized one is not.**
+- **A window behind another window is drivable in the background with ZERO focus change.**
   Every element of a minimized window reports `offscreen` and ref actions
-  fail. Run `restore --app <image>` and snapshot again. Do not use
-  `focus-window` by reflex: it steals the user's foreground.
+  fail. If a window is behind another (`minimized: false`), run headless UIA
+  actions directly (`snapshot`, `click`, `set-value`, `select`, `mouse-click --xy`)
+  and NEVER call `focus-window`, `--headed`, or `maximize`. If minimized, run
+  `agent-macro.ps1 ensure-bg "<app>"` to wake it behind the active window
+  (`SW_SHOWNOACTIVATE` + `SWP_NOACTIVATE`) without stealing focus.
+- **Zero console flashes (`CREATE_NO_WINDOW`):** Both `agent-desktop` and
+  `agent-desk` shims spawn the native binary with `CREATE_NO_WINDOW` + `SW_HIDE`
+  on `WinSta0\default` so background automation never pops console windows.
 - **No permission dialog exists.** `permissions` reports `automation` as
   `not_required`. Elevation boundaries are the only access control.
 - **Chromium and Electron apps read thin before they settle.** Pass a longer
@@ -157,7 +163,7 @@ Direct script invocation with subcommands is also supported:
 
 ## What differs on Windows
 
-- Ref actions are semantic UI Automation calls in headless and `--headed` mode, except `right-click`, `double-click`, `triple-click`, `type` and `focus`, which are physical or take focus and need `--headed`.
+- **In v1.4.1+, `mouse-click --xy` runs headlessly via UIA** (zero cursor move and zero focus change for plain clicks). Pass `--headed` ONLY when physical drag, right-click context menu, `double-click`, `triple-click`, `focus`, or keystroke `type` are strictly necessary.
 - A ref resolves only when it was the only element in the window its snapshot captured with its role, native id, name and description, and exactly one live element still matches. Uniqueness counts the whole window, not the shallow tree a `--skeleton` or `--max-depth` snapshot presents, so a twin below the cut still refuses the ref. Identical twins, such as several identical `Delete` buttons, are refused with `AMBIGUOUS_TARGET`, `details.kind: identity_not_unique`, before anything reaches the app; a live second match is `saved_ref_ambiguous`, and a removed element is `STALE_REF`, `saved_ref_absent`. Take a fresh snapshot after a list changes, and use `--headed mouse-click --xy` when you must pick one of two identical controls.
 - The cursor overlay plays its per-action travel only for headless semantic actions. A `--headed` action moves the real cursor instead.
 

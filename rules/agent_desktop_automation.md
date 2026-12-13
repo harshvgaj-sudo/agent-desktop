@@ -1,7 +1,7 @@
 ---
 name: agent-desktop-automation
 description: Enforces reliable Windows 11 desktop automation invariants for agent-desktop across all AI sessions.
-trigger: always_on
+trigger: manual
 ---
 
 # Agent Desktop Automation Invariants
@@ -9,14 +9,14 @@ trigger: always_on
 When operating, observing, or automating desktop applications on Windows 11 using the `agent-desktop` CLI, all AI agents MUST adhere to these strict engineering invariants:
 
 ## 1. Interactive Desktop Station Invariant (No Sandbox Crashes)
-- Background AI terminals and subagents run inside isolated subshell window stations (`WinSta0\exebox-...`). Calling the raw native binary directly there fails with `EnumWindows failed to enumerate top-level windows`.
-- **MANDATORY:** Always execute desktop commands using `agent-desk` on User PATH (`agent-desk <command>`) or `bin/agent-desk.ps1` targeting `WinSta0\default`, ensuring direct access to the user's active, visible Windows session.
+- Background AI terminals and subagents run inside isolated subshell window stations (`WinSta0\exebox-...`). Calling the raw native binary directly there fails with `EnumWindows failed to enumerate top-level windows` (returning Win32 error code, window station, and desktop context diagnostics).
+- **MANDATORY:** Always execute desktop commands using `agent-desk` or `agent-desktop` on user PATH (`agent-desk <command>` / `agent-desktop <command>` from PowerShell or CMD). Both shims route execution cleanly to `WinSta0\default` via `CreateProcess`, ensuring direct access to the user's active, visible Windows session without requiring absolute script paths.
 
 ## 2. PowerShell Ref Quoting & Win32 Argument Escaping Invariant
 - In PowerShell, a bare `@token` is the reserved splatting operator. PowerShell silently strips or alters bare `@ref` arguments before the binary sees them.
-- **MANDATORY:** Every element ref MUST be wrapped in single quotes in PowerShell: e.g. `'@s8f3k2p9:e12'`, NEVER `@s8f3k2p9:e12`.
-- **Ref Normalization:** `agent-desk` normalizes both bare `@ref` and quoted `'@ref'` arguments, stripping outer quotes without injecting literal double-single quotes (`''@ref''`).
-- **Win32 Argument Escaping:** Multi-word argument values with spaces or quotes are automatically escaped per standard Win32 `CommandLineToArgvW` rules.
+- **MANDATORY:** Every element ref MUST be wrapped in single quotes in PowerShell: e.g. `'@s8f3k2p9:e12'`, NEVER bare `@s8f3k2p9:e12`.
+- **Ref Normalization:** The `agent-desk` bridge automatically normalizes both quoted (`'@ref'`) and bare (`@ref`) arguments, stripping outer quotes without injecting literal double single-quotes (`''@ref''`) into the Win32 command line.
+- **Win32 Argument Escaping:** Multi-word argument values containing spaces or quotes (e.g. `agent-desk set-value '@ref' "Search Home"` or `agent-desk find --app explorer --name "File Explorer"`) are automatically escaped by `agent-desk` per standard Win32 `CommandLineToArgvW` rules. Agents do not need manual escape gymnastics.
 
 ## 3. Closed-Loop "Observe -> Act -> Verify" Invariant
 - Never assume an action succeeded because the CLI returned exit code 0.
@@ -24,9 +24,10 @@ When operating, observing, or automating desktop applications on Windows 11 usin
   1. Inspect `data.disposition.delivery` (`delivered_verified` vs `delivered_unverified`).
   2. Confirm state changes via `agent-desk is --property <checked|visible|focused> '<ref>'` or a targeted re-snapshot before taking subsequent steps.
 
-## 4. Headless-First Execution
-- Prioritize headless semantic accessibility calls (`set-value`, `click`, `select`, `check`, `expand`). They dispatch through Windows UI Automation without stealing focus or moving the user's physical mouse cursor.
-- Use `--headed` ONLY when physical mouse movement, drag-and-drop, right-click context menus, or keystroke synthesis (`type`) are strictly required.
+## 4. Headless & Background-Safe Execution (Never Steal User Focus)
+- Keep automation in the background (`bg`) while the user works: prioritize headless semantic UIA calls (`set-value`, `click`, `select`, `check`, `expand`, and in v1.4.1+ headless `mouse-click --xy`). They run against covered windows with ZERO foreground shift or cursor move.
+- Never call `focus-window`, `maximize`, `focus`, or `--headed` on a background window unless physical keystrokes (`type`), right-click, drag, or explicit user handoff is required.
+- If a target window is minimized (`minimized: true`), run `agent-macro.ps1 ensure-bg "<app>"` instead of `restore`/`maximize` so it wakes behind the user's active window (`SW_SHOWNOACTIVATE` + `SWP_NOACTIVATE`).
 
 ## 5. Token Efficiency & Subtree Drilling
 - For large, dense applications (Chrome, File Explorer, VS Code, Slack):

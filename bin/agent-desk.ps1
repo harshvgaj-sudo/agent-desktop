@@ -1,11 +1,8 @@
-# agent-desk.ps1 - Production Windows Interactive Desktop Station Bridge
-# Ensures commands route to WinSta0\default to bypass isolated subshell sandbox desktop limitations.
+﻿# agent-desk.ps1 - Zero-Flash Windows Interactive Desktop Station Bridge (v1.4.1+)
+# Routes CLI commands to WinSta0\default with CREATE_NO_WINDOW + SW_HIDE so background calls never steal foreground focus.
 
 $rawArgs = @($args)
 
-# Ref Normalization:
-# Strip accidental outer quotes (single/double) from refs (@<snapshot_id>:e<N>) so the binary
-# receives strictly @<snapshot_id>:e<N>. Do not inject literal single quotes.
 function Normalize-Arg([string]$arg) {
     if ([string]::IsNullOrEmpty($arg)) { return $arg }
     $trimmed = $arg.Trim(@([char]39, [char]34, [char]96))
@@ -56,6 +53,11 @@ using System.Text;
 using System.Threading;
 
 public class AgentDeskNativeBridge {
+    private const uint CREATE_NO_WINDOW = 0x08000000;
+    private const int STARTF_USESHOWWINDOW = 0x00000001;
+    private const int STARTF_USESTDHANDLES = 0x00000100;
+    private const short SW_HIDE = 0;
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct STARTUPINFO {
         public Int32 cb;
@@ -197,21 +199,20 @@ public class AgentDeskNativeBridge {
             return 1;
         }
 
-        // Do not let the child process inherit the read end
         SetHandleInformation(hRead, 1 /* HANDLE_FLAG_INHERIT */, 0);
 
         STARTUPINFO si = new STARTUPINFO();
         si.cb = Marshal.SizeOf(si);
         si.lpDesktop = @"WinSta0\default";
-        si.dwFlags = 0x00000100; // STARTF_USESTDHANDLES
+        si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
         si.hStdOutput = hWrite;
         si.hStdError = hWrite;
         si.hStdInput = IntPtr.Zero;
 
         PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
-        bool success = CreateProcess(null, fullCmd, ref sa, ref sa, true, 0, IntPtr.Zero, null, ref si, out pi);
+        bool success = CreateProcess(null, fullCmd, ref sa, ref sa, true, CREATE_NO_WINDOW, IntPtr.Zero, null, ref si, out pi);
 
-        // Parent must close write handle immediately so ReadFile sees EOF when child exits
         CloseHandle(hWrite);
 
         if (!success) {
@@ -243,7 +244,6 @@ public class AgentDeskNativeBridge {
         readerThread.IsBackground = true;
         readerThread.Start();
 
-        // Wait up to 60 seconds for child process to finish
         uint waitRes = WaitForSingleObject(pi.hProcess, 60000);
         if (waitRes == 0x00000102 /* WAIT_TIMEOUT */) {
             TerminateProcess(pi.hProcess, 1);
@@ -254,7 +254,6 @@ public class AgentDeskNativeBridge {
             return 1;
         }
 
-        // Wait for reader thread to complete reading buffered bytes
         readerThread.Join(5000);
 
         uint exitCode = 0;
