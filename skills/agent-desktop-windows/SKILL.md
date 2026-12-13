@@ -28,7 +28,7 @@ PowerShell appends a line ending to piped text, so `--stdin` keeps it; use `cmd 
 
 ### Interactive desktop station bridge (`WinSta0\default`)
 
-When an AI agent runs inside an isolated background window station (such as `WinSta0\exebox-...`), direct CLI calls fail with `INTERNAL: EnumWindows failed to enumerate top-level windows`. From a repository checkout, invoke `.\scripts\windows\agent-desk.ps1 <command> [args...]` to launch onto `WinSta0\default` with `CREATE_NO_WINDOW` and `SW_HIDE`, async stdout draining, and Win32 argument escaping. For compound helpers (`Snapshot-App`, `Find-And-Click`, `Set-AppField`, `Wait-AppWindow`, `Restore-Verified`), dot-source `. .\scripts\windows\agent-macro.ps1` or run `& .\scripts\windows\agent-macro.ps1 snapshot "explorer.exe"`.
+When an AI agent runs inside an isolated background window station (such as `WinSta0\exebox-...`), direct CLI calls fail with `INTERNAL: EnumWindows failed to enumerate top-level windows`. From a repository checkout, invoke `.\scripts\windows\agent-desk.ps1 <command> [args...]` to launch onto `WinSta0\default` with `CREATE_NO_WINDOW` and `SW_HIDE`, async stdout draining, and Win32 argument escaping. For compound helpers (`Snapshot-App`, `Find-And-Click`, `Set-AppField`, `Wait-AppWindow`, `Restore-Verified`, `ensure-bg`), dot-source `. .\scripts\windows\agent-macro.ps1` or run `& .\scripts\windows\agent-macro.ps1 ensure-bg "explorer.exe"`.
 
 ## Platform behavior
 

@@ -462,7 +462,7 @@ if ($args.Count -gt 0) {
             if ($failed) { exit 1 }
         }
         default {
-            Write-Host "Usage: agent-macro.ps1 <snapshot|find-click|set-field|wait-window|restore-verified> [args...]"
+            Write-Host "Usage: agent-macro.ps1 <snapshot|find-click|set-field|wait-window|ensure-bg|restore-verified> [args...]"
             exit 1
         }
     }
